@@ -56,6 +56,8 @@ contract SplitVault is Initializable, ReentrancyGuard {
     mapping(address => bool) public isRecipient;
     uint256 public totalPaidOut;
     uint256 public waterfallReleased;
+    /// @notice Protocol fees whose immediate transfer failed (e.g. blocklisted receiver); withdrawable later.
+    uint256 public pendingFees;
     mapping(address => uint256) public claimedGross;
     mapping(address => uint256) public accrued;
     uint256 public distributableAtEpochStart;
@@ -86,6 +88,7 @@ contract SplitVault is Initializable, ReentrancyGuard {
 
     event Initialized(address indexed factory, address indexed creator, string name);
     event Claimed(address indexed account, uint256 gross, uint256 net, uint256 fee);
+    event FeesWithdrawn(address indexed receiver, uint256 amount);
     event WaterfallReleased(address indexed treasury, uint256 amount);
     event ProposalCreated(uint256 indexed id, ProposalKind kind, address indexed proposer);
     event ProposalApproved(uint256 indexed id, address indexed approver, uint16 approvals);
@@ -143,7 +146,7 @@ contract SplitVault is Initializable, ReentrancyGuard {
 
     /// @notice Gross USDC received, including amounts already paid out.
     function totalReceived() public view returns (uint256) {
-        return USDC.balanceOf(address(this)) + totalPaidOut;
+        return USDC.balanceOf(address(this)) + totalPaidOut - pendingFees;
     }
 
     /// @notice Outstanding, fee-free cost recovery reserved for the treasury.
@@ -244,6 +247,15 @@ contract SplitVault is Initializable, ReentrancyGuard {
         emit WaterfallReleased(treasury, amount);
     }
 
+    /// @notice Pushes fees that could not be delivered at claim time to the fee receiver.
+    function withdrawFees() external nonReentrant {
+        uint256 amount = pendingFees;
+        if (amount == 0) revert NothingToClaim();
+        pendingFees = 0;
+        USDC.safeTransfer(feeReceiver, amount);
+        emit FeesWithdrawn(feeReceiver, amount);
+    }
+
     /// @notice Creates a split proposal and records the proposer's first approval.
     function proposeSplit(address[] memory newRecipients, uint16[] memory newShares)
         external onlyRecipient returns (uint256 id)
@@ -326,8 +338,14 @@ contract SplitVault is Initializable, ReentrancyGuard {
         uint256 fee = amount * feeBps / BPS;
         uint256 net = amount - fee;
         USDC.safeTransfer(account, net);
-        if (fee != 0) USDC.safeTransfer(feeReceiver, fee);
+        // A failing fee transfer must never freeze member claims: park it for withdrawFees().
+        if (fee != 0 && !_tryTransfer(feeReceiver, fee)) pendingFees += fee;
         emit Claimed(account, amount, net, fee);
+    }
+
+    function _tryTransfer(address to, uint256 amount) private returns (bool) {
+        (bool ok, bytes memory ret) = address(USDC).call(abi.encodeCall(IERC20.transfer, (to, amount)));
+        return ok && (ret.length == 0 || (ret.length == 32 && abi.decode(ret, (bool))));
     }
 
     function _validateSplit(address[] memory accounts, uint16[] memory bps) private pure {

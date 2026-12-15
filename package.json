@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "check": "bun run lint && bun run typecheck",
     "contracts:build": "forge build",
-    "contracts:test": "forge test -vv"
+    "contracts:test": "forge test -vv",
+    "abi": "forge build && bun scripts/export-abi.ts"
   },
   "dependencies": {
     "@openzeppelin/contracts": "5.1.0",
